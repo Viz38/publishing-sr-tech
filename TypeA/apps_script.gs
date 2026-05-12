@@ -12,7 +12,7 @@ const CONFIG = {
     { name: '4230-TypeA-Pipeline', url: 'https://4230-type-A.ecosuyaenergies.com' },
     { name: '4990-TypeA-Pipeline', url: 'https://4990-type-A.ecosuyaenergies.com' },
     { name: 'Rajath-TypeA-Pipeline', url: 'https://rajath-type-A.ecosuyaenergies.com' },
-    { name: 'Vishnu-TypeA-Pipeline', url: 'https://vishnu-typea.ecosuyaenergies.com' }
+    { name: 'Vishnu-TypeA-Pipeline', url: 'https://tech-a-vishnu-sr.ecosuyaenergies.com' }
   ],
   AUTH_TOKEN: 'Tracxn@SR',
   DEFAULT_MODE: 'full',
