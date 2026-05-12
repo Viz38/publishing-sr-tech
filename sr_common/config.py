@@ -47,9 +47,9 @@ class Settings(BaseSettings):
     TECH_SCRAPER_MAX_POLL_ATTEMPTS: int = 30
     
     # Tracxn API Endpoints
-    TRACXN_DOMAIN_PROFILE_URL: str = "https://platform.tracxn.com/data/entities/2.0/domain-profile"
-    TRACXN_THEME_ASSOCIATION_URL: str = "https://platform.tracxn.com/data/entities/3.0/w/theme-company-association"
-    TRACXN_FUNNEL_MOVE_URL: str = "https://platform.tracxn.com/data/funnel-action/move"
+    TRACXN_DOMAIN_PROFILE_URL: str = ""
+    TRACXN_THEME_ASSOCIATION_URL: str = ""
+    TRACXN_FUNNEL_MOVE_URL: str = ""
     
     # Sheet IDs
     TYPEA_SHEET_ID: str = ""
