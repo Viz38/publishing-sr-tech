@@ -19,6 +19,17 @@ class LLMResult(BaseModel):
     candidate_tokens: int = 0
     success: bool = True
 
+class ScrapeResult(BaseModel):
+    status: str = "IDLE"
+    url: str
+    job_id: Optional[str] = None
+    s3_url: Optional[str] = None
+    markdown: str = ""
+    is_index: bool = False
+    is_parked: bool = False
+    http_status: int = 0
+    error: Optional[str] = None
+
 class APIResponse(BaseModel):
     status: str
     message: Optional[str] = None

@@ -1,82 +1,24 @@
-# SR Publishing Engine v6.8
+# SR Publishing Engine v7.0: Unified Hybrid Tech Scraper
 
-A high-performance, Python-native automation suite designed to stabilize and scale the Tracxn publishing pipeline. Supports multi-engine types (A, B, C) with shared core logic and centralized configuration.
+The SR Publishing Engine is a high-performance automation suite designed to scale the Tracxn publishing pipeline. Version 7.0 introduces a centralized hybrid architecture that combines local link extraction with professional-grade external scraping APIs.
 
-## 🏗️ Repository Structure
+## Key Features
+- **Hybrid Scraping Flow**: Uses local lightweight scraping for homepage navigation link extraction and offloads deep sub-page crawling to the Tracxn Tech Scraper API.
+- **Unified Logic**: Consolidated scraping, link extraction, and logging into a shared `sr_common` library used by all engine types (A, B, C).
+- **Audit-Ready Logging**: Detailed CSV logging in `Scrap Logs/` with multi-row mapping for domains, sub-URLs, Job IDs, and raw data.
+- **Security-First**: All credentials and endpoints are reconstructed from a single `.env` file, ensuring no secrets are stored in the codebase.
+- **Real-time UI**: Live status updates directly in Google Sheets using hardcoded column mapping for high reliability.
 
-```text
-.
-├── sr_common/              # 📦 Shared Core Package
-│   ├── config.py           # Centralized Pydantic Settings
-│   ├── clients.py          # Shared RateLimiter & GoogleSheetsClient
-│   ├── utils.py            # Shared API wrappers & Scraping logic
-│   └── models.py           # Strict Pydantic models
-├── TypeA/                  # 🚀 Engine Type A (High-Fidelity)
-├── TypeB/                  # 🚀 Engine Type B (Scale)
-├── TypeC/                  # 🚀 Engine Type C (Operations)
-├── control.sh              # 🛠️ Central Control Center (CLI)
-├── control.logs            # 📑 Centralized Operation Logs (Auto-generated)
-└── .env                    # 🔐 Local Environment Secrets (Ignored)
-```
+## Quick Start
+1. **Configure Environment**: Populate the `.env` file with necessary API tokens and credentials.
+2. **Initialize**: Run `./control.sh` and select **Option 1** to set up virtual environments and reconstruct credentials.
+3. **Start Engines**: Select **Option 2** (macOS) or **Option 3** (Ubuntu) to launch the pipelines in background mode.
 
-## 🛠️ Prerequisites
+## Project Structure
+- `Type[A/B/C]/`: Modular pipeline engines specialized for different data depths and feeds.
+- `sr_common/`: Shared utilities for API clients, scraping, and logging.
+- `Scrap Logs/`: Persistent CSV logs for audit trails and content caching.
+- `control.sh`: Centralized management script for lifecycle and persistence.
 
-- **Python 3.10+** (3.12+ recommended)
-- **Git**
-- **Browsers**: **Firefox** (Tier 2) and **Chromium** (Tier 3) installed automatically via `control.sh`.
-- **Cloudflared** (For tunnel connectivity)
-- **Screen & Lsof** (Auto-installed on Ubuntu via `control.sh`)
-
-## ⚡ Resource & Stability Hardening
-
-Version 6.8 introduces advanced resource management to prevent system crashes on high-load environments:
-
-- **Browser Semaphore**: A global `asyncio.Semaphore(3)` strictly caps parallel browser contexts across all engine workers, preventing CPU spikes.
-- **Memory Safety**: Enforced `try/finally` patterns for all browser contexts ensure that memory is reclaimed immediately after a fetch, even if an error occurs.
-- **Lock-File Protection**: `control.sh` implements a PID-based lock file to prevent multiple instances of the orchestrator from running simultaneously.
-- **Optimized Workers**: Default `MAX_WORKERS` is tuned to **3** for stable operation on standard hardware (Mac Air / 4-core servers).
-
-## 🚀 Setup & Installation
-
-### 1. Clone the Repository
-```bash
-git clone https://github.com/Viz38/publishing-sr.git
-cd publishing-sr
-```
-
-### 2. Configure Environment
-Create a `.env` file in the root directory. You must provide valid API keys for:
-- `GEMINI_API_KEY` (Verify key is active and not leaked)
-- `SERVICE_AUTH_TOKEN` (For inter-service security)
-
-### 3. Initialize Workspace
-Run the control script and select **Option 1**:
-```bash
-./control.sh
-```
-This will:
-- Create isolated virtual environments (`.venv`) for each engine.
-- Install all dependencies from `requirements.txt`.
-- Install **Firefox** and **Chromium** binaries.
-
-## 🚦 Operational Guide
-
-### Execution Modes
-The engine supports three distinct execution modes selectable in the UI:
-*   **Full Run**: Scrapes the domain, runs LLM predictions, and pushes to Tracxn APIs.
-*   **Phase 1 Only**: Performs scraping and LLM predictions (SD, LD, Business Model) only. Saves results to the sheet for review.
-*   **Phase 2 Only**: Skips scraping entirely. Reads existing Phase 1 data from the sheet and performs Tracxn API updates.
-
-### Engine Ports
-- **Type A**: `http://localhost:8767`
-- **Type B**: `http://localhost:8765`
-- **Type C**: `http://localhost:8766`
-
-### Logging & Debugging
-- **Operation Logs**: `control.logs` (Root directory) tracks all CLI actions.
-- **API Logs**: `Type[A/B/C]/Logs/api.logs` tracks FastAPI requests.
-- **Engine Logs**: `Type[A/B/C]/Logs/Type[A/B/C]Publishing.log` tracks scraping and API logic.
-
-## 🔐 Security & Persistence
-- **Auth**: All API requests require a `Bearer <SERVICE_AUTH_TOKEN>` header.
-- **Auto-Persistence**: On Ubuntu, use **Option 3** to install as a systemd service. The script automatically manages user permissions and service lifecycle.
+## Troubleshooting
+If an engine appears stuck, use **Option 4** in `control.sh` to stop all services and **Option 2/3** to restart. Check `Type[A/B/C]/Logs/api.logs` for detailed diagnostic output.

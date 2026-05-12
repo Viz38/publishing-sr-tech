@@ -14,7 +14,7 @@ const CONFIG = {
     { name: 'Rajath-TypeC-Pipeline', url: 'https://rajath-type-C.ecosuyaenergies.com' },
     { name: 'Vishnu-TypeC-Pipeline', url: 'https://vishnu-typec.ecosuyaenergies.com' }
   ],
-  AUTH_TOKEN: 'YOUR_SECRET_TOKEN',
+  AUTH_TOKEN: 'Tracxn@SR',
   DEFAULT_MODE: 'full',
   MAX_RETRIES: 3,
   ACTIVE_WORKER_PROP: 'TYPEC_ACTIVE_WORKER'

@@ -32,7 +32,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("api")
 
-app = FastAPI(title="SR Publishing Type B API")
+app = FastAPI(
+    title="SR Publishing Type B API",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None
+)
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -169,4 +174,4 @@ async def cancel_pipeline():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8765)
+    uvicorn.run(app, host="0.0.0.0", port=8771)

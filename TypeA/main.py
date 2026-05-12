@@ -16,7 +16,11 @@ from dotenv import load_dotenv
 
 from sr_common.config import settings
 from sr_common.clients import RateLimiter, GoogleSheetsClient
-from sr_common.utils import call_gemini_api, call_tracxn_api, clean_html, extract_descriptions, is_parked_domain, get_dynamic_max_workers, SystemHealthMonitor
+from sr_common.utils import call_gemini_api, call_tracxn_api, clean_html, extract_descriptions, get_dynamic_max_workers, SystemHealthMonitor
+from sr_common.tech_scraper import TechScraperClient
+from sr_common.scrape_logger import ScrapeLogger
+from sr_common.link_extractor import extract_nav_links
+from sr_common.local_scraper import fetch_page_local, BROWSER_SEMAPHORE
 
 _DYNAMIC_WORKERS = get_dynamic_max_workers()
 
@@ -117,190 +121,102 @@ async def save_snapshot(domain: str, html: str, reason: str):
     except Exception as e:
         scrap_logger.error(f"SNAPSHOT_ERR: Could not save snapshot: {e}")
 
-async def fetch_page(browser, url: str) -> Tuple[Optional[str], int, str]:
-    scrap_logger.info(f"FETCH START: {url}")
-    
-    # --- TIER 0: BASIC HTTPX (User's working method) ---
-    try:
-        import httpx
-        scrap_logger.info(f"TIER 0: Basic HTTPX Fetch for {url}")
-        async with httpx.AsyncClient(verify=False, follow_redirects=True, timeout=45) as client:
-            h_resp = await client.get(url, headers=MAIN_HEADERS)
-            if h_resp.status_code == 200:
-                content = h_resp.text
-                if "sgcaptcha" not in content.lower() and len(content) > 1000:
-                    scrap_logger.info(f"TIER 0 SUCCESS: {url} | Chars: {len(content)}")
-                    return content, 200, "Success"
-                scrap_logger.warning(f"TIER 0 FAIL: {url} | Reason: Captcha or Low Content")
-            else:
-                scrap_logger.warning(f"TIER 0 FAIL: {url} | Status: {h_resp.status_code}")
-    except Exception as e:
-        scrap_logger.warning(f"TIER 0 ERR: {url} | {str(e)}")
+# Using shared local_scraper
+fetch_page = fetch_page_local
 
-    # --- TIER 1: SCRAPLING (Fast Request Stealth) ---
-    try:
-        from scrapling import Fetcher
-        scrap_logger.info(f"TIER 1: Scrapling Request Fetch for {url}")
-        # NEW: use configure() to avoid deprecation warnings
-        
-        s_fetcher = Fetcher()
-        s_resp = s_fetcher.get(url)
-        
-        if s_resp.status == 200:
-            content = s_resp.text
-            if "sgcaptcha" not in content.lower() and len(content) > 1000:
-                scrap_logger.info(f"TIER 1 SUCCESS: {url} | Chars: {len(content)}")
-                return content, 200, "Success"
-            scrap_logger.warning(f"TIER 1 FAIL: {url} | Reason: Captcha or Low Content")
-        else:
-            scrap_logger.warning(f"TIER 1 FAIL: {url} | Status: {s_resp.status}")
-    except Exception as e:
-        scrap_logger.warning(f"TIER 1 ERR: {url} | {str(e)}")
-
-    # --- TIER 2: CAMOUFOX (Full Browser) ---
-    for camoufox_attempt in range(2):
-        context = None
-        try:
-            async with BROWSER_SEMAPHORE:
-                scrap_logger.info(f"TIER 2: Camoufox Browser Fetch for {url} (attempt {camoufox_attempt + 1})")
-                context = await browser.new_context(ignore_https_errors=True)
-                page = await context.new_page()
-                
-                # EXPLICIT MEDIA BLOCKING
-                async def block_media(route):
-                    if route.request.resource_type in ["image", "media", "font", "object", "texttrack", "manifest", "other"]:
-                        await route.abort()
-                    else:
-                        await route.continue_()
-                
-                await page.route("**/*", block_media)
-                
-                response = await page.goto(url, wait_until="domcontentloaded", timeout=90000)
-                
-                if response and response.status == 200:
-                    await asyncio.sleep(5)
-                    content = await page.content()
-                    if "sgcaptcha" not in content.lower() and len(content) > 500:
-                        scrap_logger.info(f"TIER 2 SUCCESS: {url} | Chars: {len(content)}")
-                        return content, 200, "Success"
-                    scrap_logger.warning(f"TIER 2 FAIL: {url} | Reason: Captcha or Low Content")
-                else:
-                    scrap_logger.warning(f"TIER 2 FAIL: {url} | Status: {response.status if response else 'No Resp'}")
-                break
-        except Exception as e:
-            err_msg = str(e)
-            scrap_logger.warning(f"TIER 2 ERR: {url} | {err_msg} (attempt {camoufox_attempt + 1})")
-            if "Proxy" in err_msg and camoufox_attempt == 0:
-                scrap_logger.info(f"TIER 2 RETRY: Proxy failure, retrying once for {url}")
-                await asyncio.sleep(2)
-                continue
-        finally:
-            if context:
-                await context.close()
-
-    # --- TIER 3: SCRAPLING STEALTH (Playwright-backed Stealth) ---
-    try:
-        async with BROWSER_SEMAPHORE:
-            from scrapling import StealthyFetcher
-            scrap_logger.info(f"TIER 3: Scrapling Stealth (Playwright) for {url}")
-            # NEW: use async_fetch class method to avoid sync-loop crash
-            s_resp = await StealthyFetcher.async_fetch(url, headless=True, timeout=CONFIG["REQUEST_TIMEOUT"] * 1000)
-            
-            if s_resp.status == 200:
-                content = s_resp.text
-                if "sgcaptcha" not in content.lower():
-                    scrap_logger.info(f"TIER 3 SUCCESS: {url} | Chars: {len(content)}")
-                    return content, 200, "Success"
-                return None, 200, "Captcha Blocked"
-            else:
-                return None, s_resp.status, f"Status {s_resp.status}"
-    except Exception as e:
-        scrap_logger.error(f"TIER 3 ERR: {url} | {str(e)}")
-        return None, 0, "Fetch failed"
-
-    return None, 0, "Fetch failed"
-
-
-def extract_links(html: str, base_url: str) -> Set[str]:
-    if not html: return set()
-    soup = BeautifulSoup(html, 'lxml')
-    links = set()
-    domain = urlparse(base_url).netloc
-    for a in soup.find_all('a', href=True):
-        url = urljoin(base_url, a['href'])
-        if urlparse(url).netloc == domain:
-            links.add(url.split('#')[0].rstrip('/'))
-    return links
-
-async def process_domain_stage1(browser, session, row, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map) -> Dict:
+async def process_domain_stage1(browser, session, tech_client, scrap_logger_csv, row, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map, r_q, idx) -> Dict:
     domain = row[h_map["domain"]]
     pipeline_logger.info(f"PROCESS START: {domain}")
     dp_id, funnel_id, hashtags = row[h_map["dp_id"]], row[h_map["funnel_id"]], [t.strip() for t in row[h_map["tags"]].split(",")] if row[h_map["tags"]] else []
     
+    # 1. Check Cache
+    if scrap_logger_csv.is_cached(domain):
+        pipeline_logger.info(f"CACHE HIT: {domain}")
+        cached_body = scrap_logger_csv.get_cached_content(domain)
+        if cached_body:
+            await r_q.put({'range': f"I{idx}", 'values': [["Cached Success"]]})
+            return await run_typea_ai_pipeline(session, domain, cached_body, prompts, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, dp_id, funnel_id, hashtags)
+
+    # 2. Local Homepage Scraping for Nav Links
+    await r_q.put({'range': f"I{idx}", 'values': [["Scraping for nav links"]]})
     html, _, reason = await fetch_page(browser, f"https://{domain}")
     if not html: 
-        pipeline_logger.error(f"PROCESS FAILED: {domain} | Reason: {reason}")
+        await r_q.put({'range': f"I{idx}", 'values': [[f"Failed: {reason}"]]})
         return {"type": "error", "reason": reason}
+        
+    homepage_text = clean_html(html)
     
-    home_text = clean_html(html)
-    parked, kw = is_parked_domain(html, home_text)
-    if parked:
-        pipeline_logger.warning(f"PROCESS FAILED: {domain} | Reason: Parked ({kw})")
-        return {"type": "error", "reason": "Parked"}
+    # 3. Extract Nav Links
+    sub_urls = extract_nav_links(html, f"https://{domain}", [p[1:] for p in paths])
     
-    body_results = [home_text]
-    links = extract_links(html, f"https://{domain}")
+    # 4. Tech Scraper for Sub-pages
+    all_scrape_results = [ScrapeResult(url=f"https://{domain}", markdown=homepage_text, status="SUCCESS", is_index=True)]
     
-    target_urls = []
-    scraped_urls = {f"https://{domain}"}
-    for group in paths:
-        for p in group:
-            m = next((l for l in links if p in l and l not in scraped_urls), None)
-            if m: target_urls.append(m); scraped_urls.add(m); break
-    
-    if target_urls:
-        pipeline_logger.info(f"PROCESS: Fetching {len(target_urls)} sub-pages for {domain}")
-        res = await asyncio.gather(*[fetch_page(browser, u) for u in target_urls])
-        body_results.extend([clean_html(r[0]) for r in res if r[0]])
-    
-    combined = "\n\n".join(body_results)
-    pipeline_logger.info(f"PROCESS: Combined body length: {len(combined)}")
-    
-    p1 = prompts[0].replace("XX", combined[:CONFIG["MAX_PROMPT_SIZE"]])
-    res_p1_obj = await call_gemini_api(session, p1, gemini_limiter)
-    res_p1 = res_p1_obj.text
-    in1, out1 = res_p1_obj.prompt_tokens, res_p1_obj.candidate_tokens
-    sd, ld1 = extract_descriptions(res_p1)
-    if sd == "NO_DATA":
-        pipeline_logger.warning(f"PROCESS FAILED: {domain} | Reason: Insufficient content (AI reported NO_DATA)")
-        return {"type": "error", "reason": "Low content"}
-    if sd == "PARKED_LLM":
-        pipeline_logger.warning(f"PROCESS FAILED: {domain} | Reason: Parked (AI reported PARKED_LLM)")
-        return {"type": "error", "reason": "Parked"}
-    if not sd or not ld1:
-        pipeline_logger.error(f"PROCESS FAILED: {domain} | Reason: LLM failed to generate descriptions")
-        return {"type": "error", "reason": "LLM failed to generate descriptions"}
+    if sub_urls:
+        await r_q.put({'range': f"I{idx}", 'values': [[f"{len(sub_urls)} Links Scraping"]]})
+        tech_results = await tech_client.scrape_urls(sub_urls, [False] * len(sub_urls))
+        
+        jobs_created = len([r for r in tech_results if r.job_id])
+        await r_q.put({'range': f"I{idx}", 'values': [[f"{jobs_created} Job ID Created"]]})
+        
+        success_count = 0
+        for tr in tech_results:
+            if tr.status == "SUCCESS":
+                success_count += 1
+                await r_q.put({'range': f"I{idx}", 'values': [[f"{success_count} Partial - Success"]]})
+            all_scrape_results.append(tr)
 
-    p2 = prompts[1].replace("XX", combined[:CONFIG["MAX_PROMPT_SIZE"]]).replace("YY", sd)
-    res_p2_obj = await call_gemini_api(session, p2, gemini_limiter)
-    res_p2 = res_p2_obj.text
-    in2, out2 = res_p2_obj.prompt_tokens, res_p2_obj.candidate_tokens
-    _, ld2 = extract_descriptions(res_p2)
+    # 5. Combine and Log
+    combined = homepage_text
+    for tr in all_scrape_results:
+        if tr.status == "SUCCESS" and not tr.is_index:
+            combined += f"\n\n--- Subpage: {tr.url} ---\n{tr.markdown}"
     
-    ld_main = f"{ld1}\n\n{ld2}"
-    feed = row[h_map["feed"]].split(" : ")[1] if " : " in row[h_map["feed"]] else row[h_map["feed"]]
-    f_id, f_def = f_ids.get(feed, ""), f_defs.get(feed, "")
+    final_body = combined[:settings.MAX_PROMPT_SIZE]
+    scrap_logger_csv.log_results(domain, all_scrape_results, final_body)
+    await r_q.put({'range': f"I{idx}", 'values': [["Completed"]]})
     
-    # BM Logic
-    pipeline_logger.info(f"PROCESS: Running BM prediction for {domain}")
-    bm_p1 = prompts[6].replace("YY", ld_main).replace("XX", f_def).replace("BM_Paths", "\n".join([f"{r[0]}. {r[1]} - {r[2]}" for r in bm_mapping.get(feed, {}).get("1stLevel", [])]))
+    return await run_typea_ai_pipeline(session, domain, final_body, prompts, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, dp_id, funnel_id, hashtags)
+
+async def run_typea_ai_pipeline(session, domain, combined, prompts, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, dp_id, funnel_id, hashtags) -> Dict:
+    if len(combined) < 100: 
+        return {"type": "error", "reason": "Low content"}
+        
+    feed = "Main" # Type A usually focuses on a specific feed or generic
+    f_id = f_ids.get(feed, "")
+    
+    # SD/LD Generation
+    p1 = prompts[0].replace("XX", combined)
+    res_sd_obj = await call_gemini_api(session, p1, gemini_limiter)
+    res_sd, in1, out1 = res_sd_obj.text, res_sd_obj.prompt_tokens, res_sd_obj.candidate_tokens
+    sd, ld1 = extract_descriptions(res_sd)
+    
+    if sd in ("NO_DATA", "PARKED_LLM"):
+        return {"type": "error", "reason": "Low content" if sd == "NO_DATA" else "Parked"}
+
+    # Special Flag & Description Refinement
+    p2 = prompts[1].replace("XX", combined).replace("YY", ld1)
+    res_sf_obj = await call_gemini_api(session, p2, gemini_limiter)
+    res_sf, in2, out2 = res_sf_obj.text, res_sf_obj.prompt_tokens, res_sf_obj.candidate_tokens
+    
+    m_sf = re.search(r'Flags:\s*(.*)', res_sf, re.I)
+    sf_tags = [t.strip().lower() for t in m_sf.group(1).split(',')] if m_sf else []
+    hashtags = list(set(hashtags + sf_tags))
+    
+    m_ld2 = re.search(r'Description:\s*(.*)', res_sf, re.I | re.S)
+    ld2 = m_ld2.group(1).strip() if m_ld2 else ld1
+    
+    # BM Prediction - 1st Level
+    ld_main = ld2[:5000]
+    bm_p1 = prompts[6].replace("XX", ld_main).replace("BM_Paths", "\n".join([" ".join(map(str, r)) for r in bm_mapping.get(feed, {}).get("1stLevel", [])]))
     res_bm1_obj = await call_gemini_api(session, bm_p1, gemini_limiter)
-    res_bm1 = res_bm1_obj.text
-    in3, out3 = res_bm1_obj.prompt_tokens, res_bm1_obj.candidate_tokens
-    bm_name_1 = "No Results"
-    m = re.search(r'^\d+[\.\s]+\s*(.*?)\s*[,:-]\s*Explanation', res_bm1, re.M)
-    if m: bm_name_1 = m.group(1).strip()
+    res_bm1, in3, out3 = res_bm1_obj.text, res_bm1_obj.prompt_tokens, res_bm1_obj.candidate_tokens
     
+    bm_name_1 = "No Results"
+    m1 = re.search(r'^\d+[\.\s]+\s*(.*?)\s*[,:-]\s*Explanation', res_bm1, re.M)
+    if m1: bm_name_1 = m1.group(1).strip()
+    
+    # BM Prediction - 2nd Level
     bm_name_2, bm_id_2, res_bm2, bm_p2, in4, out4 = "No BM matched", "No ID", "", "", 0, 0
     f_bms2 = bm_mapping.get(feed, {}).get("2ndLevel", [])
     if bm_name_1 != "No Results" and f_bms2:
@@ -308,13 +224,11 @@ async def process_domain_stage1(browser, session, row, prompts, paths, f_ids, bm
         if filt:
             bm_p2 = prompts[7].replace("XX", ld_main).replace("BM_Paths", "\n".join([" ".join(map(str, r)) for r in filt]))
             res_bm2_obj = await call_gemini_api(session, bm_p2, gemini_limiter)
-            res_bm2 = res_bm2_obj.text
-            in4, out4 = res_bm2_obj.prompt_tokens, res_bm2_obj.candidate_tokens
+            res_bm2, in4, out4 = res_bm2_obj.text, res_bm2_obj.prompt_tokens, res_bm2_obj.candidate_tokens
             m2 = re.search(r'^\d+[\.\s]+\s*(.*?)\s*[,:-]\s*Explanation', res_bm2, re.M)
             if m2: bm_name_2 = m2.group(1).strip(); bm_id_2 = bm_ids.get(bm_name_2, "No ID")
             elif bm_1st_stat.get(bm_name_1) == "Live": bm_name_2, bm_id_2 = bm_name_1, bm_ids.get(bm_name_1, "No ID")
 
-    pipeline_logger.info(f"PROCESS SUCCESS: {domain} | BM: {bm_name_2}")
     return {
         "type": "success", "dp_id": dp_id, "funnel_id": funnel_id, "hashtags": hashtags,
         "sd": sd, "ld1": ld1, "ld2": ld2, "bmp1": bm_p1[:40000], "bmr1": res_bm1[:40000], "bmp2": bm_p2[:40000], "bmr2": res_bm2[:40000], "bm_name": bm_name_2, "bm_id": bm_id_2, "sf": ", ".join(hashtags), "feed_id": f_id,
@@ -327,6 +241,8 @@ class TypeAPipeline:
         self.mode = mode
         self.config = CONFIG.copy()
         self.apply_formatting = True
+        self.tech_client = TechScraperClient()
+        self.scrap_logger_csv = ScrapeLogger("A")
 
     async def run(self):
         pipeline_logger.info(f"PIPELINE START: Row {self.start_row} | Mode: {self.mode}")
@@ -348,7 +264,8 @@ class TypeAPipeline:
         self.report_progress(0, total, 0, 0)
         h_map = {
             "domain": 1, "dp_id": 2, "feed": 3, "funnel_id": 4, "tags": 5,
-            "skip": 7, "sd": 9, "ld1": 10, "ld2": 11, "feed_id": 19
+            "skip": 7, "sd": 10, "ld1": 11, "ld2": 12, "feed_id": 20, # Shifted right for status col I
+            "status_col": 8 # Tech Crawler Status (I)
         }
         
         pipeline_logger.info("Connecting to Master Sheet...")
@@ -408,6 +325,7 @@ class TypeAPipeline:
                     tasks = [asyncio.create_task(self.domain_worker(work_queue, result_queue, browser, session, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map)) for _ in range(CONFIG["MAX_WORKERS"])]
                     writer_task = asyncio.create_task(self.sheet_writer(result_queue, ws, len(data_rows)))
                     await work_queue.join(); [t.cancel() for t in tasks]; await result_queue.join(); writer_task.cancel()
+                    await self.tech_client.close()
 
     async def domain_worker(self, w_q, r_q, browser, session, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map):
         monitor = SystemHealthMonitor()
@@ -419,30 +337,30 @@ class TypeAPipeline:
                 date_str = datetime.now().strftime("%d-%b-%Y")
                 await r_q.put({'range': f"A{idx}", 'values': [[date_str]]})
                 if self.mode == "phase2":
-                    sd, ld1, dp_id, funnel_id = row[h_map["sd"]], row[h_map["ld1"]], row[h_map["dp_id"]], row[h_map["funnel_id"]]
-                    scrap_stat = row[h_map["domain"] + 7] if len(row) > 8 else ""
-                    if not (sd and ld1 and dp_id and funnel_id and scrap_stat.startswith("Yes")):
+                    sd, ld, dp_id, funnel_id = row[h_map["sd"]], row[h_map["ld1"]], row[h_map["dp_id"]], row[h_map["funnel_id"]]
+                    scrap_stat = row[h_map["status_col"]] if len(row) > h_map["status_col"] else ""
+                    if not (sd and ld and dp_id and funnel_id and scrap_stat.startswith("Completed")):
                         res = {"type": "failed", "reason": "Missing Phase 1 inputs"}
                     else:
                         res = {
-                            "type": "success", "dp_id": dp_id, "funnel_id": funnel_id, "sd": sd, "ld1": ld1,
-                            "ld2": row[11], "bmp1": row[12], "bmr1": row[13], "bmp2": row[14], "bmr2": row[15],
-                            "bm_name": row[16], "bm_id": row[17], "sf": row[18], "feed_id": row[19],
-                            "hashtags": [t.strip() for t in row[h_map["tags"]].split(",")] if row[h_map["tags"]] else [],
-                            "tokens": {"in":0, "out":0}, "body_len": int(scrap_stat.split(":")[-1]) if ":" in scrap_stat else 0
+                            "type": "success", "sd": sd, "ld2": ld, "dp_id": dp_id, "funnel_id": funnel_id, "hashtags": [t.strip() for t in row[h_map["tags"]].split(",")] if row[h_map["tags"]] else [],
+                            "tokens": {"in":0, "out":0}, "body_len": 0, "bm_name": "N/A", "bm_id": "N/A", "sf": "N/A", "feed_id": "N/A"
                         }
-                else: res = await process_domain_stage1(browser, session, row, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map)
+                else: 
+                    res = await process_domain_stage1(browser, session, self.tech_client, self.scrap_logger_csv, row, prompts, paths, f_ids, bm_mapping, f_defs, bm_ids, bm_1st_stat, h_map, r_q, idx)
                 
                 if res["type"] == "success":
                     if self.mode != "phase2":
-                        await r_q.put({'range': f"I{idx}:T{idx}", 'values': [[f"Yes: {res.get('body_len', 0)}", res["sd"], res["ld1"], res["ld2"], res["bmp1"], res["bmr1"], res["bmp2"], res["bmr2"], res["bm_name"], res["bm_id"], res["sf"], res["feed_id"]]]})
-                        await r_q.put({'range': f"X{idx}:Y{idx}", 'values': [[res["tokens"]["in"], res["tokens"]["out"]]]})
+                        # SD=10 (K), LD1=11 (L), LD2=12 (M)
+                        await r_q.put({'range': f"H{idx}", 'values': [[f"Yes: {res.get('body_len', 0)}"]]})
+                        await r_q.put({'range': f"K{idx}:M{idx}", 'values': [[res["sd"], res["ld1"], res["ld2"]]]})
+                        await r_q.put({'range': f"U{idx}:V{idx}", 'values': [[res["tokens"]["in"], res["tokens"]["out"]]]})
                     
                     if self.mode != "phase1":
                         pipeline_logger.info(f"PIPELINE: Updating Tracxn for {domain}")
                         tags = res["hashtags"] + ["bu_llm_sd_ld", "bu_Internal_SRprocess_TypeA"]
                         payload = {"id": res["dp_id"], "description": {"value": res["ld1"]}, "shortDescription": {"value": res["sd"]}, "keywords": {"value": {"HASHTAGS": tags}}, "publishingDepth": {"value": "Pub 2 - Partial"}}
-                        s1, _ = await call_tracxn_api(session, "https://platform.tracxn.com/data/entities/2.0/domain-profile", tracxn_limiter, json_data=payload, headers=HEADERS)
+                        s1, _ = await call_tracxn_api(session, settings.TRACXN_DOMAIN_PROFILE_URL, tracxn_limiter, json_data=payload, headers=HEADERS)
                         edits = "Done" if s1 in (200, 201) else ("Duplicate/Already Moved" if s1 == 422 else ("Funnel State Conflicts" if s1 == 400 else f"Err {s1}"))
                         
                         bm_up, fun_up = "N/A", "N/A"
@@ -450,11 +368,11 @@ class TypeAPipeline:
                         f_id = res["feed_id"] or f_ids.get(res["bm_name"]) or f_ids.get(f_name)
                         if edits in ("Done", "Duplicate/Already Moved", "Funnel State Conflicts") and res["bm_id"] != "No ID":
                             if f_id:
-                                s2, _ = await call_tracxn_api(session, "https://platform.tracxn.com/data/entities/3.0/w/theme-company-association", tracxn_limiter, json_data={"object": {"themeId": f_id, "status": "PUBLISHED", "businessModelId": res["bm_id"], "companyId": res["dp_id"]}, "opType": "Update"}, headers=HEADERS)
+                                s2, _ = await call_tracxn_api(session, settings.TRACXN_THEME_ASSOCIATION_URL, tracxn_limiter, json_data={"object": {"themeId": f_id, "status": "PUBLISHED", "businessModelId": res["bm_id"], "companyId": res["dp_id"]}, "opType": "Update"}, headers=HEADERS)
                                 bm_up = "Done" if s2 in (200, 201) else ("Duplicate/Already Moved" if s2 == 422 else ("Funnel State Conflicts" if s2 == 400 else str(s2)))
                                 
                                 if bm_up in ("Done", "Duplicate/Already Moved", "Funnel State Conflicts"):
-                                    ms, _ = await call_tracxn_api(session, "https://platform.tracxn.com/data/funnel-action/move", tracxn_limiter, method="put", json_data={"funnelId": res["funnel_id"], "domainProfileId": res["dp_id"], "movedTo": ["5dc5863a2799a51cc0ff30e2"], "sourceDetails": {"source": "Write API"}}, headers=HEADERS)
+                                    ms, _ = await call_tracxn_api(session, settings.TRACXN_FUNNEL_MOVE_URL, tracxn_limiter, method="put", json_data={"funnelId": res["funnel_id"], "domainProfileId": res["dp_id"], "movedTo": ["5dc5863a2799a51cc0ff30e2"], "sourceDetails": {"source": "Write API"}}, headers=HEADERS)
                                     fun_up = "Done" if ms in (200, 201) else ("Duplicate/Already Moved" if ms == 422 else ("Funnel State Conflicts" if ms == 400 else "Err"))
                         await r_q.put({'range': f"T{idx}:W{idx}", 'values': [[f_id, edits, bm_up, fun_up]]})
                         await r_q.put({'type': 'progress', 'is_success': (edits == "Done")})

@@ -82,7 +82,7 @@ if [[ "$OS" == "Linux" ]]; then
 fi
 
 FOLDERS=("TypeA" "TypeB" "TypeC")
-PORTS=(8767 8765 8766)
+PORTS=(8770 8771 8772)
 NAMES=("sr-typea" "sr-typeb" "sr-typec")
 
 GREEN='\033[0;32m'
@@ -425,15 +425,34 @@ EOF"
     echo -e "${GREEN}Services registered and persistent across reboots.${NC}"
 }
 
+reconstruct_credentials() {
+    echo -e "${BLUE}🔑 Reconstructing Credentials from .env...${NC}"
+    for f in "${FOLDERS[@]}"; do
+        # Convert f (TypeA) to uppercase (TYPEA)
+        local f_upper=$(echo "$f" | tr '[:lower:]' '[:upper:]')
+        local env_val_name="${f_upper}_CREDS_JSON"
+        local env_val="${!env_val_name}"
+        
+        if [ -n "$env_val" ]; then
+            echo -e "   ▶ Reconstructing $f/$f.json..."
+            # Handle potential escaping or base64 if needed, but assuming raw JSON string for now
+            echo "$env_val" > "$f/$f.json"
+            chmod 600 "$f/$f.json"
+        else
+            echo -e "${YELLOW}   ⚠️  No credentials found in .env for $f ($env_val_name)${NC}"
+        fi
+    done
+}
+
 while true; do
     clear
     echo -e "${BLUE}==========================================================${NC}"
-    echo -e "🚀  SR PUBLISHING - PRODUCTION v6.6  🚀"
+    echo -e "🚀  SR PUBLISHING - PRODUCTION v7.0  🚀"
     echo -e "👤  Identity: $IDENTITY | Python: ${PYTHON_CMD:-'NOT FOUND'} | OS: $OS"
     echo -e "${BLUE}==========================================================${NC}"
     check_status
     echo -e "----------------------------------------------------------"
-    echo "1) Init Workspace (Venv + Browsers)"
+    echo "1) Init Workspace (Venv + Credentials)"
     echo "2) Start Engines (Temp Persistent Background)"
     if [[ "$OS" == "Linux" ]]; then
         echo "3) Start Engines (Production Service Mode - Ubuntu)"
@@ -445,12 +464,13 @@ while true; do
     echo "6) Check for Updates"
     echo "7) Clear Logs"
     echo "8) Exit"
-    echo "9) Deep Clean Workspace (Venvs + Browsers)"
+    echo "9) Deep Clean Workspace (Venvs + Creds)"
     echo -e "${BLUE}==========================================================${NC}"
     read -p "Option [1-9]: " opt
     case $opt in
         1) 
             if [ -z "$PYTHON_CMD" ]; then echo -e "${RED}Error: No Python 3.10+ found!${NC}"; sleep 3; continue; fi
+            reconstruct_credentials
             for f in "${FOLDERS[@]}"; do
                 echo -e "${BLUE}Initializing $f...${NC}"
                 mkdir -p "$f/Logs"
@@ -459,17 +479,6 @@ while true; do
                 echo -e "   ▶ Installing Python dependencies..."
                 log "INFO" "Installing Python dependencies for $f"
                 "$f/.venv/bin/python" -m pip install -r "$f/requirements.txt" --quiet >> "$SETUP_LOG" 2>&1
-                
-                if [[ "$OS" == "Linux" ]]; then
-                    echo -e "   ▶ Installing Linux-specific browser dependencies..."
-                    log "INFO" "Installing Playwright browsers for $f (Linux)"
-                    "$f/.venv/bin/python" -m patchright install-deps >> "$SETUP_LOG" 2>&1
-                    "$f/.venv/bin/python" -m patchright install firefox chromium >> "$SETUP_LOG" 2>&1
-                else
-                    echo -e "   ▶ Installing browser binaries..."
-                    log "INFO" "Installing Playwright browsers for $f (macOS)"
-                    "$f/.venv/bin/python" -m patchright install firefox chromium >> "$SETUP_LOG" 2>&1
-                fi
             done
             read -p "Init Done. Enter...";;
         2) start_standard; read -p "Enter..." ;;
@@ -487,16 +496,14 @@ while true; do
         7) clear_logs; read -p "Enter..." ;;
         8) echo "Exiting. Engines remain active in background."; exit 0 ;;
         9)
-            echo -e "${RED}⚠️  WARNING: This will delete all virtual environments and browser caches.${NC}"
+            echo -e "${RED}⚠️  WARNING: This will delete all virtual environments and local credentials.${NC}"
             read -p "Are you sure? (y/n): " confirm
             if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
                 stop_all
                 echo -e "${BLUE}🧹 Removing virtual environments...${NC}"
                 rm -rf Type*/.venv
-                echo -e "${BLUE}🧹 Removing browser caches...${NC}"
-                rm -rf "$HOME/Library/Caches/ms-playwright" 2>/dev/null
-                rm -rf "$HOME/.cache/ms-playwright" 2>/dev/null
-                rm -rf "$HOME/Library/Application Support/Camoufox" 2>/dev/null
+                echo -e "${BLUE}🧹 Removing credentials...${NC}"
+                rm -f Type*/Type*.json
                 echo -e "${BLUE}🧹 Removing logs...${NC}"
                 rm -rf Type*/Logs
                 echo -e "${GREEN}✅ Deep clean complete. Use Option 1 to reinstall.${NC}"

@@ -32,7 +32,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("api")
 
-app = FastAPI(title="SR Publishing Type C API")
+app = FastAPI(
+    title="SR Publishing Type C API",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None
+)
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
